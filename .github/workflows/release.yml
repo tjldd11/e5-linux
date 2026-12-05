@@ -46,8 +46,8 @@ jobs:
   gui:
     uses: ./.github/workflows/gui.yml
 
-  gui_macos:
-    uses: ./.github/workflows/gui-macos.yml
+#  gui_macos:
+#    uses: ./.github/workflows/gui-macos.yml
 
   build:
     needs: [gui]
