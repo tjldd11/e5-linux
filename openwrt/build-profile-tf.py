@@ -155,11 +155,12 @@ def main():
     module_root = root / 'lib/modules'
     if module_root.is_symlink() or not module_root.resolve().is_relative_to(root.resolve()):
         raise ValueError('Kernel module staging escaped the prepared root')
-    for directory in module_root.iterdir():
-        if directory.name != release:
-            if directory.is_symlink() or not directory.is_dir():
-                raise ValueError('Unexpected kernel module path: ' + str(directory))
-            shutil.rmtree(directory)
+    if module_root.exists():
+        for directory in module_root.iterdir():
+            if directory.name != release:
+                if directory.is_symlink() or not directory.is_dir():
+                    raise ValueError('Unexpected kernel module path: ' + str(directory))
+                shutil.rmtree(directory)
     runpy.run_path(str(TOP / 'upstream/stage-root-modules.py'))['stage'](a.kernel, root)
     packages = (root/'lib/apk/db/installed').read_text()
     if not re.search(r'^P:dnsmasq-full$', packages, re.M) or re.search(r'^P:dnsmasq$', packages, re.M):
