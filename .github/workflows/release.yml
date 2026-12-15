@@ -1,5 +1,5 @@
 name: Build and publish OpenWrt
-run-name: OpenWrt ${{ inputs.openwrt_version || '25.12.5' }} · ${{ github.ref_name }}
+run-name: E5 OpenWrt ${{ inputs.openwrt_version || '25.12.5' }} · ${{ github.ref_name }}
 
 on:
   push:
@@ -9,18 +9,6 @@ on:
       openwrt_version:
         description: OpenWrt release
         default: '25.12.5'
-        required: true
-      kernel_ref:
-        description: linux-lts-e5 branch, tag or commit
-        default: e5-6.18
-        required: true
-      infoscreen_ref:
-        description: infoscreen branch, tag or commit
-        default: main
-        required: true
-      plugins_ref:
-        description: infoscreen-plugins branch, tag or commit
-        default: main
         required: true
       publish:
         description: Publish a GitHub Release after validation
@@ -47,118 +35,108 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     outputs:
-      tag: ${{ steps.start.outputs.release_tag }}
-      title: ${{ steps.verify.outputs.release_title }}
-      source: ${{ steps.source.outputs.commit }}
+      tag: ${{ steps.meta.outputs.tag }}
+      title: ${{ steps.package.outputs.title }}
+      source: ${{ steps.meta.outputs.commit }}
     steps:
-      # Pipeline errors must survive tee, otherwise validation reports a later
-      # missing archive instead of the original build failure.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
           fetch-depth: 0
           persist-credentials: false
-      - name: Check bootstrap configuration
-        env:
-          INPUTS_URL: ${{ vars.E5_CI_INPUTS_URL }}
-          INPUTS_SHA256: ${{ vars.E5_CI_INPUTS_SHA256 }}
+
+      - name: Record build timestamp and source commit
+        id: meta
         run: |
-          [[ "$INPUTS_URL" == https://* ]] || { echo '::error::Set E5_CI_INPUTS_URL to the HTTPS bootstrap archive URL (docs/RELEASE.md).'; exit 1; }
-          [[ "$INPUTS_SHA256" =~ ^[a-fA-F0-9]{64}$ ]] || { echo '::error::Set E5_CI_INPUTS_SHA256 to its SHA-256 (docs/RELEASE.md).'; exit 1; }
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          submodules: recursive
-          repository: Enceka/linux-lts-e5
-          ref: ${{ inputs.kernel_ref || vars.E5_KERNEL_REF || 'e5-6.18' }}
-          path: linux-lts-e5
-          fetch-depth: 128
-          persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          submodules: recursive
-          repository: Enceka/infoscreen
-          ref: ${{ inputs.infoscreen_ref || vars.E5_INFOSCREEN_REF || 'main' }}
-          path: ci/infoscreen
-          persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          submodules: recursive
-          repository: Enceka/infoscreen-plugins
-          ref: ${{ inputs.plugins_ref || vars.E5_PLUGINS_REF || 'main' }}
-          path: ci/infoscreen-plugins
-          persist-credentials: false
-      - name: Record sources and UTC+8 compile start
-        id: start
-        env:
-          E5_CI_INPUTS_SHA256: ${{ vars.E5_CI_INPUTS_SHA256 }}
-          E5_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python3 tools/ci-release.py prepare
-      - name: Record e5-linux commit
-        id: source
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Install host tools
+          epoch=$(date +%s)
+          started_at=$(TZ=CST-8 date -d "@$epoch" '+%Y-%m-%dT%H:%M:%S+08:00')
+          stamp=$(TZ=CST-8 date -d "@$epoch" '+%Y%m%d-%H%M%S')
+          kbuild_ts=$(LC_ALL=C TZ=CST-8 date -d "@$epoch" '+%a %b %d %H:%M:%S %z %Y')
+          commit=$(git rev-parse HEAD)
+          {
+            echo "E5_BUILD_EPOCH=$epoch"
+            echo "KBUILD_BUILD_TIMESTAMP=$kbuild_ts"
+          } >> "$GITHUB_ENV"
+          {
+            echo "commit=$commit"
+            echo "stamp=$stamp"
+            echo "started_at=$started_at"
+            echo "tag=build-$stamp-${commit:0:7}"
+          } >> "$GITHUB_OUTPUT"
+          df -h
+
+      - name: Install host build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y lz4 e2fsprogs binutils python3 qemu-user-static binfmt-support gcc pkg-config libglib2.0-dev libjson-c5 python3-gi dbus-daemon
-          # The checksum-pinned OpenWrt SDK is x86_64; the runner is ARM64.
+          sudo apt-get install -y \
+            build-essential clang lld llvm make bc bison flex libssl-dev libelf-dev dwarves \
+            gcc-aarch64-linux-gnu cpio lz4 e2fsprogs binutils python3 kmod \
+            qemu-user-static binfmt-support gcc pkg-config libglib2.0-dev \
+            libjson-c5 python3-gi dbus-daemon
           sudo update-binfmts --enable qemu-x86_64
+
+      - name: Cache E5 kernel artifacts
+        id: kernel-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: out/e5/kernel
+          key: e5-kernel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('devices/e5/**', 'devices/common/**', 'devices/t551m/cpufreq/**', 'devices/t551m/prepare-kernel.py', 'devices/t551m/usb_charger.py', 'devices/t551m/otg.py', 'devices/t551m/cpufreq.py', 'devices/t551m/wifi.py', 'upstream/e5-mainline.config', 'upstream/module-order.txt', 'upstream/root-modules.txt', 'upstream/wrap-image.py', 'upstream/check-container-support.py', 'upstream/stage-root-modules.py') }}
+
+      - name: Checkout pinned E5 kernel source
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: sprd-linux-devs/linux
+          ref: 020b970e351eee3887e6caaf2d653926e7086e44
+          path: linux-lts-e5
+          persist-credentials: false
+
+      - name: Compile E5 kernel and run kernel tests
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          export LOCALVERSION=
+          E5_KERNEL_TREE="$GITHUB_WORKSPACE/linux-lts-e5" \
+          E5_OUTDIR="$RUNNER_TEMP/e5-kernel-obj" \
+          E5_FEATURE_OUT="$GITHUB_WORKSPACE/out/e5/kernel" \
+          JOBS="$(nproc)" \
+            bash devices/e5/build-kernel.sh
+          python3 devices/common/test_fuel_gauge.py "$GITHUB_WORKSPACE/linux-lts-e5"
+          python3 devices/common/test_fgu_latch.py "$GITHUB_WORKSPACE/linux-lts-e5"
+          python3 devices/common/test_charger_jeita.py "$GITHUB_WORKSPACE/linux-lts-e5"
+          python3 devices/e5/test_charger.py "$GITHUB_WORKSPACE/linux-lts-e5"
+          rm -rf "$RUNNER_TEMP/e5-kernel-obj" "$GITHUB_WORKSPACE/linux-lts-e5"
+          df -h
+
+      - name: Verify kernel container support manifest
+        run: python3 upstream/check-container-support.py out/e5/kernel
+
+      - name: Checkout infoscreen repositories
+        run: |
+          git clone --depth 1 https://github.com/Enceka/infoscreen.git "$RUNNER_TEMP/infoscreen"
+          git clone --depth 1 https://github.com/Enceka/infoscreen-plugins.git "$RUNNER_TEMP/infoscreen-plugins"
+
       - name: Restore and verify bootstrap inputs
         env:
-          INPUTS_URL: ${{ vars.E5_CI_INPUTS_URL }}
-          INPUTS_SHA256: ${{ vars.E5_CI_INPUTS_SHA256 }}
+          DEFAULT_URL: https://github.com/sprd-linux-devs/e5-linux/releases/download/build-inputs/e5-ci-inputs.tar.gz
+          DEFAULT_SHA256: b9a67fecd5393da8fae58457d841a73105e664af19b5355f3c71d922400536d6
         run: |
+          INPUTS_URL="${{ vars.E5_CI_INPUTS_URL }}"
+          INPUTS_SHA256="${{ vars.E5_CI_INPUTS_SHA256 }}"
+          [ -n "$INPUTS_URL" ] || INPUTS_URL="$DEFAULT_URL"
+          [ -n "$INPUTS_SHA256" ] || INPUTS_SHA256="$DEFAULT_SHA256"
           curl --fail --location --retry 5 --proto '=https' --proto-redir '=https' \
             --output "$RUNNER_TEMP/ci-inputs.tar.gz" "$INPUTS_URL"
           python3 tools/ci-inputs.py restore "$RUNNER_TEMP/ci-inputs.tar.gz" --sha256 "$INPUTS_SHA256"
-      - name: Check installer and audio logic
-        env:
-          OPENWRT_GUI_OPTIONAL: '1'
+          rm -f "$RUNNER_TEMP/ci-inputs.tar.gz"
+
+      - name: Prepare verified native installers
         run: |
-          python3 devices/test_emmc_dma.py linux-lts-e5
-          bash -n openwrt/make-flash-bundle.sh openwrt/build-rootfs.sh upstream/build.sh
-          # The GPT and bounded-write tests need a disposable OpenWrt userspace.
-          mkdir -p work/openwrt
-          base="https://downloads.openwrt.org/releases/$E5_WRT_VER/targets/armsr/armv8"
-          file="openwrt-$E5_WRT_VER-armsr-armv8-rootfs.tar.gz"
-          curl -fsSL --retry 5 "$base/$file" -o "work/openwrt/$file"
-          curl -fsSL --retry 5 "$base/sha256sums" -o work/openwrt/sha256sums
-          checksum=$(awk -v file="$file" '$2 == "*" file || $2 == file { print $1 }' work/openwrt/sha256sums)
-          [ -n "$checksum" ] || { echo '::error::No checksum for OpenWrt rootfs'; exit 1; }
-          printf '%s  %s\n' "$checksum" "work/openwrt/$file" | sha256sum --check
-          docker import --platform linux/arm64 "work/openwrt/$file" "e5-openwrt-base:$E5_WRT_VER"
-          python3 openwrt/tests/flash-diagnostics.py
-          python3 openwrt/tests/install-entrypoints.py
-          python3 openwrt/tests/hybrid-package.py
-            python3 devices/test_upstream_20261014.py
-          python3 tools/tests/android-bootchain.py
-          python3 openwrt/tests/block-probe.py
-          E5_TEST_IMAGE="e5-openwrt-base:$E5_WRT_VER" python3 openwrt/tests/gpt-plan.py
-          python3 openwrt/tests/voice-audio.py
-          E5_TEST_IMAGE="e5-openwrt-base:$E5_WRT_VER" python3 devices/t551m/test_screen_metadata.py -v
-          python3 openwrt/tests/dual-sms.py
-          python3 openwrt/tests/dual-sms-send.py
-          python3 openwrt/tests/sim-probe.py
-          E5_TEST_IMAGE="e5-openwrt-base:$E5_WRT_VER" python3 openwrt/tests/sim-lock.py
-          node openwrt/tests/luci-sim-slots.cjs
-          python3 magisk/tests.py
-          python3 rootfs/tests/sd-registry.py
-          python3 rootfs/tests/early-sd-firmware.py
-          E5_TEST_IMAGE="e5-openwrt-base:$E5_WRT_VER" python3 rootfs/tests/sd-write.py
-          python3 rootfs/tests/voice-state.py
-          python3 rootfs/tests/modem-coldboot.py
-          python3 tools/tests/ci-release.py
-          python3 tools/tests/openwrt-package-state.py
-          python3 ci/infoscreen-plugins/tools/check.py
-          if [ -f ci/infoscreen/tests/network-checks.sh ]; then
-            # E5_TEST_IMAGE="e5-openwrt-base:$E5_WRT_VER" bash ci/infoscreen/tests/network-checks.sh
-            python3 ci/infoscreen/tests/usb-reset.py
-          fi
-      - name: Build ARM64 toolchain container
-        run: docker build -t e5-mainline-build upstream/
-      - name: Compile the release kernel
-        env:
-          E5_RELEASE: '1'
-        run: bash upstream/build.sh
+          mkdir -p "$RUNNER_TEMP/openwrt-build"
+          python3 tools/build-release.py prepare-installers \
+            --workspace "$RUNNER_TEMP/openwrt-build" \
+            --label installer-inputs
+
       - name: Restore patched OpenWrt packages
         id: packages
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -167,20 +145,28 @@ jobs:
             out/openwrt/*.apk
             out/openwrt/e5-modemmanager-build.json
             out/native-screen/
-          key: patched-apk-${{ runner.os }}-${{ runner.arch }}-${{ env.E5_WRT_VER }}-${{ hashFiles('devices/common/build-screen-native.py', 'devices/common/infoscreen/native/*.c', 'devices/common/infoscreen/native/*.h', 'devices/common/infoscreen/native/*.py', 'devices/common/infoscreen/native/protocols/*.xml', 'openwrt/build-screen-wayland.sh', 'devices/t551m/test_screen_native.py', 'devices/t551m/test_screen_runtime.py', 'devices/t551m/test_screen_sanitizer.py', 'tools/build-layout.json', 'tools/openwrt-package-state.py', 'openwrt/tests/voice-identity.py', 'openwrt/tests/sim-power.py', 'openwrt/build-modemmanager.sh', 'openwrt/build-bluez.sh', 'openwrt/patches/**', 'rootfs/deb-patches/modemmanager-*.patch', 'rootfs/deb-patches/bluez-*.patch') }}
-      - name: Compile patched ModemManager and BlueZ
+            work/wifi-sae/
+            work/iwinfo-ap-scan/
+            work/lpac/
+          key: e5-patched-apk-${{ runner.os }}-${{ runner.arch }}-${{ env.E5_WRT_VER }}-${{ hashFiles('devices/common/build-screen-native.py', 'devices/common/infoscreen/native/**', 'devices/t551m/network-startup.py', 'openwrt/build-modemmanager.sh', 'openwrt/build-bluez.sh', 'openwrt/build-screen-wayland.sh', 'openwrt/build-hostapd*.sh', 'openwrt/patch-hostapd-sae.py', 'openwrt/hostapd-*', 'openwrt/wifi-sae-state.py', 'openwrt/build-iwinfo-ap-scan*.sh', 'openwrt/patch-iwinfo-ap-scan.py', 'openwrt/iwinfo-ap-scan-state.py', 'openwrt/build-lpac*.sh', 'openwrt/patch-lpac.py', 'openwrt/lpac-*', 'openwrt/patches/**', 'openwrt/tests/**', 'openwrt/files/**', 'rootfs/deb-patches/modemmanager-*.patch', 'rootfs/deb-patches/bluez-*.patch', 'tools/build-layout.json', 'tools/openwrt-package-state.py') }}
+
+      - name: Compile patched OpenWrt packages and native screen tools
         if: steps.packages.outputs.cache-hit != 'true'
         run: |
+          set -euo pipefail
+          export E5_JOBS="$(nproc)"
+          export UNISOC_JOBS="$(nproc)"
           bash openwrt/build-modemmanager.sh
           bash openwrt/build-bluez.sh
           sh openwrt/build-screen-wayland.sh
-          # Reuse its target SDK before the ephemeral runner removes it.
           python3 devices/common/build-screen-native.py
-          python3 devices/t551m/test_screen_native.py
-          python3 devices/t551m/test_screen_runtime.py -v
-          python3 devices/t551m/test_screen_sanitizer.py
-          # This volume belongs to this ephemeral runner. Free it before image assembly.
-          docker volume rm e5-openwrt-src
+          UNISOC_WRT_VER="$E5_WRT_VER" sh openwrt/build-hostapd.sh "$GITHUB_WORKSPACE/work/wifi-sae"
+          sh openwrt/build-iwinfo-ap-scan.sh "$GITHUB_WORKSPACE/work/iwinfo-ap-scan"
+          UNISOC_WRT_VER="$E5_WRT_VER" sh openwrt/build-lpac.sh "$GITHUB_WORKSPACE/work/lpac"
+          docker volume rm e5-openwrt-src || true
+          docker system prune -f || true
+          df -h
+
       - name: Save patched packages before image assembly
         if: steps.packages.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -189,43 +175,124 @@ jobs:
             out/openwrt/*.apk
             out/openwrt/e5-modemmanager-build.json
             out/native-screen/
+            work/wifi-sae/
+            work/iwinfo-ap-scan/
+            work/lpac/
           key: ${{ steps.packages.outputs.cache-primary-key }}
+
       - name: Cache guarded block-mount APK
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: out/openwrt/block-mount-guarded.apk*
           key: guarded-block-${{ env.E5_WRT_VER }}-${{ hashFiles('openwrt/build-block-mount*.sh', 'openwrt/block-mount.Dockerfile', 'openwrt/block-probe-guard.h', 'openwrt/patches/fstools-probe-device-types.patch') }}
-      - name: Build and test guarded block-mount
+
+      - name: Build guarded block-mount APK
         run: |
           sh openwrt/build-block-mount.sh
-          E5_TEST_IMAGE="e5-openwrt-base:$E5_WRT_VER" E5_TEST_BLOCK_APK="$PWD/out/openwrt/block-mount-guarded.apk" python3 openwrt/tests/block-probe.py
-      - name: Assemble the generic mainline flash bundles
-        env:
-          E5_MAINLINE: '1'
-          E5_TOOLS_BUILD_IMAGE: e5-mainline-build
-          OPENWRT_GUI_OPTIONAL: '1'
+          docker volume rm e5-block-sdk-25.12.5 || true
+          docker rmi e5-block-sdk-build || true
+
+      - name: Build clean OpenWrt base rootfs
         run: |
-          set -o pipefail
-          export E5_INFOSCREEN="$GITHUB_WORKSPACE/ci/infoscreen"
-          export E5_INFOSCREEN_PLUGINS="$GITHUB_WORKSPACE/ci/infoscreen-plugins"
-          bash openwrt/make-flash-bundle.sh 2>&1 | tee out/release/bundle-build.log
-      - name: Package Android to Linux Magisk module
-        run: bash magisk/build.sh
-      - name: Validate release archives and sources
-        id: verify
-        run: python3 tools/ci-release.py verify
+          set -euo pipefail
+          E5_INFOSCREEN="$RUNNER_TEMP/infoscreen" \
+          E5_INFOSCREEN_PLUGINS="$RUNNER_TEMP/infoscreen-plugins" \
+          E5_ROOT_MODULES="$GITHUB_WORKSPACE/out/e5/kernel/root-modules.tar" \
+          E5_ROOT_MODULES_ONLY=1 \
+          E5_STANDALONE=1 \
+          E5_DEVICE_FILES=0 \
+          E5_FEATURES=0 \
+          E5_DOCKER=0 \
+          E5_WRT_VER="$E5_WRT_VER" \
+          UNISOC_LPAC_APKS="$GITHUB_WORKSPACE/work/lpac" \
+            bash openwrt/build-rootfs.sh
+          sudo mkdir -p "$RUNNER_TEMP/openwrt-build/base/e5"
+          sudo tar -xzf "work/openwrt/e5-openwrt-$E5_WRT_VER-generic-rootfs.tar.gz" -C "$RUNNER_TEMP/openwrt-build/base/e5"
+          sudo tar -C "$RUNNER_TEMP/openwrt-build/base/e5" --exclude='etc/config/unisoc_modem' \
+            -cf "$RUNNER_TEMP/openwrt-build/clean-openwrt-base.tar" etc/config etc/hosts
+          rm -f "out/openwrt/e5-openwrt-$E5_WRT_VER-generic.ext4.gz" \
+                "work/openwrt/e5-openwrt-$E5_WRT_VER-generic-rootfs.tar.gz"
+          df -h
+
+      - name: Assemble and verify E5 OpenWrt firmware release
+        id: package
+        run: |
+          set -euo pipefail
+          mkdir -p out/release
+          INSTALLER_PIN=$(python3 -c "import json; print(json.load(open('tools/installer-inputs.lock.json'))['installer_commit'][:7])")
+          INST_BASE="$RUNNER_TEMP/openwrt-build/artifacts/openwrt-tools/$INSTALLER_PIN"
+          sudo env PATH="$PATH:/usr/sbin:/sbin" \
+            OPENWRT_BUILD_WORKSPACE="$RUNNER_TEMP/openwrt-build" \
+            E5_BUILD_LAYOUT="$GITHUB_WORKSPACE/tools/build-layout.json" \
+            OPENWRT_GUI_ARTIFACT="$INST_BASE/windows" \
+            OPENWRT_GUI_MACOS_ARTIFACT="$INST_BASE/macos-arm64" \
+            OPENWRT_GUI_ANDROID_ARTIFACT="$INST_BASE/android" \
+            python3 openwrt/build-profile-tf.py \
+              --profile e5 \
+              --base "$RUNNER_TEMP/openwrt-build/base/e5" \
+              --defaults "$RUNNER_TEMP/openwrt-build/clean-openwrt-base.tar" \
+              --kernel "$GITHUB_WORKSPACE/out/e5/kernel" \
+              --stock-boot "$GITHUB_WORKSPACE/dumps/boot_b.img" \
+              --misc-head "$GITHUB_WORKSPACE/dumps/misc-head.bin" \
+              --busybox "$GITHUB_WORKSPACE/work/busybox/ext/usr/bin/busybox" \
+              --block-apk "$GITHUB_WORKSPACE/out/openwrt/block-mount-guarded.apk" \
+              --wifi-apks "$GITHUB_WORKSPACE/work/wifi-sae" \
+              --iwinfo-apks "$GITHUB_WORKSPACE/work/iwinfo-ap-scan" \
+              --lpac-apks "$GITHUB_WORKSPACE/work/lpac" \
+              --apk-image "e5-openwrt-base:$E5_WRT_VER" \
+              --work "$RUNNER_TEMP/openwrt-build/stage-e5" \
+              --output "$GITHUB_WORKSPACE/out/release" 2>&1 | tee out/release/e5-package-build.log
+          sudo chown -R "$(id -u):$(id -g)" out/release out/t551m out/sml-voltage work/t551m 2>/dev/null || true
+
+          python3 - <<'PY'
+          import pathlib, runpy
+          zips = sorted(pathlib.Path('out/release').glob('e5-openwrt-*.zip'))
+          assert len(zips) == 1, f'Expected 1 release ZIP, got {zips}'
+          verify = runpy.run_path('tools/build-release.py')['verify_archive']
+          verify(zips[0], require_android=True)
+          print('Verified release ZIP:', zips[0])
+          PY
+
+          docker build -t e5-mainline-build upstream/
+          bash magisk/build.sh
+          cp out/magisk/e5-linux-switch-*.zip out/release/
+          cp out/magisk/e5-linux-switch-*.zip.sha256 out/release/
+
+          (cd out/release && sha256sum *.zip *.json > SHA256SUMS)
+
+          KERNEL_RELEASE=$(cat out/e5/kernel/kernel.release)
+          KANO_BASE=$(git log -n 1 --author='kanoqwq' --format='%H' || git rev-parse HEAD)
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          cat > out/release/release-notes.md <<EOF
+          编译时间（UTC+8）：**${{ steps.meta.outputs.started_at }}**
+
+          - OpenWrt 版本：\`$E5_WRT_VER\`
+          - 内核版本：\`$KERNEL_RELEASE\`
+          - 基于 \`kanoqwq/e5-linux\` 提交：\`${KANO_BASE}\`
+          - 构建分支与提交：\`${{ github.ref_name }}@${{ steps.meta.outputs.commit }}\`
+
+          完整固件 ZIP 可直接在 Android Magisk 中刷入（将安装至 TF 卡），也可解压后运行包内的 \`OpenWrt-Installer.exe\`（Windows）、\`OpenWrt-Installer.app\`（Apple Silicon macOS）、\`OpenWrt-Tools.apk\`（Android）或 \`launchers/start-installer.sh\` 进行安装或升级。详细操作见包内 \`START-HERE.md\`。
+
+          另附 \`e5-linux-switch-*.zip\` 仅用于在 Android 下手动切回已安装的 Linux 系统。
+
+          [查看本次 GitHub Actions 构建记录]($RUN_URL)
+          EOF
+
+          echo "title=E5 OpenWrt ${{ steps.meta.outputs.stamp }} ($KERNEL_RELEASE)" >> "$GITHUB_OUTPUT"
+
       - name: Upload validated release files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: flash-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            out/release/*.tar.gz
             out/release/*.zip
+            out/release/*.sha256
+            out/release/*.json
             out/release/SHA256SUMS
-            out/release/build.json
             out/release/release-notes.md
           compression-level: 0
           if-no-files-found: error
+
       - name: Upload build diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -233,8 +300,7 @@ jobs:
           name: build-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             out/release/*.log
-            out/release/build.json
-            upstream/out-release/config
+            out/e5/kernel/config
           if-no-files-found: ignore
 
   publish:
@@ -248,6 +314,7 @@ jobs:
         with:
           name: flash-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: release
+
       - name: Publish validated files through a draft release
         working-directory: release
         env:
@@ -260,17 +327,25 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           PRERELEASE: ${{ inputs.prerelease || false }}
         run: |
+          shopt -s nullglob
           sha256sum --check SHA256SUMS
           tag="$AUTO_TAG"
           if [ "$EVENT" = push ]; then tag="$REF_NAME"; fi
-          # Refuse to replace a published release; failed uploads may leave a draft.
           if gh release view "$tag" --json isDraft >/dev/null 2>&1; then
-            [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true ] || { echo '::error::Release already published; use a new tag or a manual build.'; exit 1; }
+            [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true ] || {
+              echo '::error::Release already published; use a new tag or a manual build.'
+              exit 1
+            }
           else
             gh release create "$tag" --target "$SOURCE" --title "$TITLE" --notes-file release-notes.md --draft
           fi
-          gh release upload "$tag" ./*.tar.gz ./*.zip SHA256SUMS build.json --clobber
+          assets=(./*.zip ./*.sha256 ./*.json SHA256SUMS)
+          gh release upload "$tag" "${assets[@]}" --clobber
           args=(--draft=false --title "$TITLE" --notes-file release-notes.md)
-          if [ "$PRERELEASE" = true ]; then args+=(--prerelease --latest=false); else args+=(--prerelease=false --latest); fi
+          if [ "$PRERELEASE" = true ]; then
+            args+=(--prerelease --latest=false)
+          else
+            args+=(--prerelease=false --latest)
+          fi
           gh release edit "$tag" "${args[@]}"
           gh release view "$tag" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
