@@ -71,13 +71,17 @@ jobs:
           sudo apt-get install -y \
             build-essential clang lld llvm make bc bison flex libssl-dev libelf-dev dwarves \
             gcc-aarch64-linux-gnu cpio lz4 e2fsprogs binutils python3 kmod \
-            qemu-user-static binfmt-support gcc pkg-config libglib2.0-dev \
+            gcc pkg-config libglib2.0-dev \
             libjson-c5 python3-gi dbus-daemon
-          sudo update-binfmts --enable qemu-x86_64
 
-      - name: Cache E5 kernel artifacts
+      - name: Set up QEMU for x86_64 SDK container
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: amd64
+
+      - name: Restore E5 kernel artifacts
         id: kernel-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: out/e5/kernel
           key: e5-kernel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('devices/e5/**', 'devices/common/**', 'devices/t551m/cpufreq/**', 'devices/t551m/prepare-kernel.py', 'devices/t551m/usb_charger.py', 'devices/t551m/otg.py', 'devices/t551m/cpufreq.py', 'devices/t551m/wifi.py', 'upstream/e5-mainline.config', 'upstream/module-order.txt', 'upstream/root-modules.txt', 'upstream/wrap-image.py', 'upstream/check-container-support.py', 'upstream/stage-root-modules.py') }}
@@ -107,6 +111,13 @@ jobs:
           python3 devices/e5/test_charger.py "$GITHUB_WORKSPACE/linux-lts-e5"
           rm -rf "$RUNNER_TEMP/e5-kernel-obj" "$GITHUB_WORKSPACE/linux-lts-e5"
           df -h
+
+      - name: Save E5 kernel artifacts
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: out/e5/kernel
+          key: ${{ steps.kernel-cache.outputs.cache-primary-key }}
 
       - name: Verify kernel container support manifest
         run: python3 upstream/check-container-support.py out/e5/kernel
