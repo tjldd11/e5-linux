@@ -236,6 +236,16 @@ jobs:
             -cf "$RUNNER_TEMP/openwrt-build/clean-openwrt-base.tar" etc/config etc/hosts
           rm -f "out/openwrt/e5-openwrt-$E5_WRT_VER-generic.ext4.gz" \
                 "work/openwrt/e5-openwrt-$E5_WRT_VER-generic-rootfs.tar.gz"
+          mkdir -p "$RUNNER_TEMP/f2fs-root"
+          docker run --rm --platform linux/arm64 \
+            -v "$RUNNER_TEMP/f2fs-root:/out" \
+            --entrypoint /bin/sh "e5-openwrt-base:$E5_WRT_VER" -ec '
+            apk update >/dev/null
+            apk add --no-scripts f2fs-tools resize2fs ucode ucode-mod-fs >/dev/null
+            cp -a /sbin /lib /usr /out/
+          '
+          python3 boot/prepare-f2fs-tools.py --root "$RUNNER_TEMP/f2fs-root"
+          sudo rm -rf "$RUNNER_TEMP/f2fs-root"
           df -h
 
       - name: Assemble and verify E5 OpenWrt firmware release
