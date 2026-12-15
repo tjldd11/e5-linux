@@ -18,6 +18,7 @@ docker run --rm "$@" -v "${UNISOC_WRT_CACHE:-e5-openwrt-src}:/build" \
     test -f staging_dir/target-aarch64_generic_musl/usr/include/wayland-client.h
     make -j"$JOBS" package/feeds/packages/libdrm/compile V=s CONFIG_PACKAGE_libdrm=m
     test -f staging_dir/target-aarch64_generic_musl/usr/include/xf86drm.h
-    make -j"$JOBS" package/libs/json-c/compile V=s CONFIG_PACKAGE_libjson-c=m
+    ./scripts/feeds install -p packages json-c
+    make -j"$JOBS" package/feeds/packages/json-c/compile V=s CONFIG_PACKAGE_libjson-c=m
     test -f staging_dir/target-aarch64_generic_musl/usr/include/json-c/json.h
     '
