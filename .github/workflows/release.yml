@@ -178,7 +178,8 @@ jobs:
             work/wifi-sae/
             work/iwinfo-ap-scan/
             work/lpac/
-          key: e5-patched-apk-${{ runner.os }}-${{ runner.arch }}-${{ env.E5_WRT_VER }}-${{ hashFiles('devices/common/build-screen-native.py', 'devices/common/infoscreen/native/**', 'devices/t551m/network-startup.py', 'openwrt/build-modemmanager.sh', 'openwrt/build-bluez.sh', 'openwrt/build-screen-wayland.sh', 'openwrt/build-hostapd*.sh', 'openwrt/patch-hostapd-sae.py', 'openwrt/hostapd-*', 'openwrt/wifi-sae-state.py', 'openwrt/build-iwinfo-ap-scan*.sh', 'openwrt/patch-iwinfo-ap-scan.py', 'openwrt/iwinfo-ap-scan-state.py', 'openwrt/build-lpac*.sh', 'openwrt/patch-lpac.py', 'openwrt/lpac-*', 'openwrt/patches/**', 'openwrt/tests/**', 'openwrt/files/**', 'rootfs/deb-patches/modemmanager-*.patch', 'rootfs/deb-patches/bluez-*.patch', 'tools/build-layout.json', 'tools/openwrt-package-state.py') }}
+            work/uhttpd/
+          key: e5-patched-apk-${{ runner.os }}-${{ runner.arch }}-${{ env.E5_WRT_VER }}-${{ hashFiles('devices/common/build-screen-native.py', 'devices/common/infoscreen/native/**', 'devices/t551m/network-startup.py', 'openwrt/build-modemmanager.sh', 'openwrt/build-bluez.sh', 'openwrt/build-screen-wayland.sh', 'openwrt/build-hostapd*.sh', 'openwrt/patch-hostapd-sae.py', 'openwrt/hostapd-*', 'openwrt/wifi-sae-state.py', 'openwrt/build-iwinfo-ap-scan*.sh', 'openwrt/patch-iwinfo-ap-scan.py', 'openwrt/iwinfo-ap-scan-state.py', 'openwrt/build-lpac*.sh', 'openwrt/patch-lpac.py', 'openwrt/lpac-*', 'openwrt/build-uhttpd*.sh', 'openwrt/uhttpd-state.py', 'openwrt/uhttpd/**', 'openwrt/hostapd.Dockerfile', 'openwrt/patches/**', 'openwrt/tests/**', 'openwrt/files/**', 'rootfs/deb-patches/modemmanager-*.patch', 'rootfs/deb-patches/bluez-*.patch', 'tools/build-layout.json', 'tools/openwrt-package-state.py') }}
 
       - name: Compile patched OpenWrt packages and native screen tools
         if: steps.packages.outputs.cache-hit != 'true'
@@ -193,6 +194,7 @@ jobs:
           UNISOC_WRT_VER="$E5_WRT_VER" sh openwrt/build-hostapd.sh "$GITHUB_WORKSPACE/work/wifi-sae"
           sh openwrt/build-iwinfo-ap-scan.sh "$GITHUB_WORKSPACE/work/iwinfo-ap-scan"
           UNISOC_WRT_VER="$E5_WRT_VER" sh openwrt/build-lpac.sh "$GITHUB_WORKSPACE/work/lpac"
+          UNISOC_WRT_VER="$E5_WRT_VER" sh openwrt/build-uhttpd.sh "$GITHUB_WORKSPACE/work/uhttpd"
           docker volume rm e5-openwrt-src || true
           docker system prune -f || true
           df -h
@@ -208,6 +210,7 @@ jobs:
             work/wifi-sae/
             work/iwinfo-ap-scan/
             work/lpac/
+            work/uhttpd/
           key: ${{ steps.packages.outputs.cache-primary-key }}
 
       - name: Download guarded block-mount APK
@@ -229,6 +232,7 @@ jobs:
           E5_DOCKER=0 \
           E5_WRT_VER="$E5_WRT_VER" \
           UNISOC_LPAC_APKS="$GITHUB_WORKSPACE/work/lpac" \
+          UNISOC_UHTTPD_APKS="$GITHUB_WORKSPACE/work/uhttpd" \
             bash openwrt/build-rootfs.sh
           sudo mkdir -p "$RUNNER_TEMP/openwrt-build/base/e5"
           sudo tar -xzf "work/openwrt/e5-openwrt-$E5_WRT_VER-generic-rootfs.tar.gz" -C "$RUNNER_TEMP/openwrt-build/base/e5"
@@ -273,6 +277,7 @@ jobs:
               --wifi-apks "$GITHUB_WORKSPACE/work/wifi-sae" \
               --iwinfo-apks "$GITHUB_WORKSPACE/work/iwinfo-ap-scan" \
               --lpac-apks "$GITHUB_WORKSPACE/work/lpac" \
+              --uhttpd-apks "$GITHUB_WORKSPACE/work/uhttpd" \
               --apk-image "e5-openwrt-base:$E5_WRT_VER" \
               --work "$RUNNER_TEMP/openwrt-build/stage-e5" \
               --output "$GITHUB_WORKSPACE/out/release" 2>&1 | tee out/release/e5-package-build.log
